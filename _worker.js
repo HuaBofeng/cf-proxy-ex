@@ -2,6 +2,8 @@ export default {
     async fetch(request) {
         const url = new URL(request.url);
         thisProxyServerUrlHttps = `${url.protocol}//${url.hostname}/`;
+        // 🔧 B3: hoist noSlash 版本，避免每次 substring
+        thisProxyServerUrlHttps_noSlash = `${url.protocol}//${url.hostname}`;
         thisProxyServerUrl_hostOnly = url.host;
         return await handleRequest(request);
     }
@@ -15,7 +17,38 @@ const password = "526640";
 const showPasswordPage = true;
 const replaceUrlObj = "__location__yproxy__";
 
+// 🔧 模块级常量：isolate 生命周期内只初始化一次
+// 🔧 A3: hoist URL 正则（replace(regexWithG) 会内部重置 lastIndex，多次调用安全）
+const URL_REGEX = /(https?:\/\/[^\s'"]+)/g;
+// 🔧 B4: 预计算 proxy cookie 前缀（带 =），避免每次拼字符串
+const PROXY_COOKIE_PREFIXES = [
+    lastVisitProxyCookie + "=",
+    passwordCookieName + "=",
+    proxyHintCookieName + "=",
+];
+// 🔧 D4: hoist 要删除的响应头列表（含 -Report-Only 变体，省掉运行时拼接）
+const HEADERS_TO_DELETE = [
+    "Content-Security-Policy", "Content-Security-Policy-Report-Only",
+    "Permissions-Policy", "Permissions-Policy-Report-Only",
+    "Cross-Origin-Embedder-Policy", "Cross-Origin-Embedder-Policy-Report-Only",
+    "Cross-Origin-Resource-Policy", "Cross-Origin-Resource-Policy-Report-Only",
+];
+// 🔧 D1: body 大小阈值，超过不 buffer，避免大上传 OOM
+const MAX_BODY_BUFFER_BYTES = 2 * 1024 * 1024;   // 2 MB
+
+// 🔧 A4: UTF-8 → base64（用于把 HTML 塞进注入的 <script>，体积远小于逗号数字串）
+function b64encodeUtf8(s) {
+    const bytes = new TextEncoder().encode(s);
+    let bin = "";
+    const CHUNK = 8192;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    }
+    return btoa(bin);
+}
+
 var thisProxyServerUrlHttps;
+var thisProxyServerUrlHttps_noSlash;
 var thisProxyServerUrl_hostOnly;
 // const CSSReplace = ["https://", "http://"];
 const proxyHintInjection = `
@@ -104,6 +137,14 @@ Object.defineProperty(window, 'original_website_host_with_schema', {
 
 
 //---***========================================***---通用func---***========================================***---
+// 🔧 A4: base64 → UTF-8 字符串（与 Worker 端 b64encodeUtf8 配对）
+function b64decodeUtf8(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+}
+
 function changeURL(relativePath) {
     if (relativePath == null) return null;
 
@@ -802,12 +843,12 @@ function loopAndConvertToAbs() {
     console.log("LOOPED EVERY ELEMENT");
 }
 
-function covScript() { //由于observer经过测试不会hook添加的script标签，也可能是我测试有问题？
+// 🔧 A1: 删掉无限 setTimeout(covScript, 3000)，改为只在 load 时跑一次兜底
+function covScript() {
     var scripts = document.getElementsByTagName('script');
     for (var i = 0; i < scripts.length; i++) {
         covToAbs(scripts[i]);
     }
-    setTimeout(covScript, 3000);
 }
 
 
@@ -949,10 +990,10 @@ function ${htmlCovPathInjectFuncName}(htmlString) {
 
 
 
+// 🔧 A3 (client): hoist 正则，避免每次调用 replaceContentPaths 都重新编译
+var __URL_REGEX_CLIENT = new RegExp(\`(https?:\\\\/\\\\/[^\s'"]+)\`, 'g');
 function replaceContentPaths(content){
-  let regex = new RegExp(\`(https?:\\\\/\\\\/[^\s'"]+)\`, 'g');
-  // 这里写四个 \ 是因为 Server side 的文本也会把它当成转义符
-  content = content.replaceAll(regex, (match) => {
+  content = content.replaceAll(__URL_REGEX_CLIENT, (match) => {
     if (match.startsWith("http://www.w3.org/") || match.startsWith("https://www.w3.org/")) return match; // w3范式
     
     if (match.startsWith("http")) {
@@ -1431,7 +1472,6 @@ async function handleRequest(request) {
 
 
   if (password) {
-    // 简化判断：读 cookie，只要跟 password 不一致就重新要求认证
     var pwd = getCook(passwordCookieName, siteCookie);
     if (pwd !== password) {
       return handleWrongPwd();
@@ -1506,12 +1546,16 @@ async function handleRequest(request) {
   // =======================================================================================
 
   let clientHeaderWithChange = new Headers();
-  const proxyCookies = [lastVisitProxyCookie, passwordCookieName, proxyHintCookieName];
-  // const leakHeaders = ["cf-connecting-ip", "x-forwarded-for", "x-real-ip", "cf-ipcountry", "cf-ray", "cf-visitor"];
 
   // Remove proxyCookies
   request.headers.forEach((value, key) => {
     const lowerKey = key.toLowerCase();
+
+    // 🔧 B1: cheap-check —— 不含 proxy host 且不是 cookie 的 header 直接透传
+    if (lowerKey !== "cookie" && !value.includes(thisProxyServerUrl_hostOnly)) {
+      clientHeaderWithChange.set(key, value);
+      return;
+    }
 
     // 过滤掉 Cloudflare 添加的请求头，防止真实 IP 和地理位置泄漏给目标网站
     // if (leakHeaders.includes(lowerKey)) return;
@@ -1520,7 +1564,8 @@ async function handleRequest(request) {
     var newValue = value.replaceAll(thisProxyServerUrlHttps + "http", "http");
     // 无论如何，https://proxy.com 都不应该作为https://proxy.comhttps://original出现在header中，即使是在paramter里面，改为http也只会变为原先的URL
     newValue = newValue.replaceAll(thisProxyServerUrlHttps, actualUrl.origin + "/"); // 这是最后带 / 的
-    newValue = newValue.replaceAll(thisProxyServerUrlHttps.substring(0, thisProxyServerUrlHttps.length - 1), actualUrl.origin); // 这是最后不带 / 的
+    // 🔧 B3: 用 hoist 的 noSlash 版本，避免每次 substring
+    newValue = newValue.replaceAll(thisProxyServerUrlHttps_noSlash, actualUrl.origin); // 这是最后不带 / 的
     newValue = newValue.replaceAll(thisProxyServerUrl_hostOnly, actualUrl.host); // 仅替换 host
 
     // 2. Remove leakHeaders
@@ -1528,7 +1573,8 @@ async function handleRequest(request) {
       newValue = newValue
         .split(';')
         .map(c => c.trim())
-        .filter(c => c && !proxyCookies.some(p => c.startsWith(p + "=")))
+        // 🔧 B4: 用预计算的 PROXY_COOKIE_PREFIXES，避免每次 p + "=" 拼接
+        .filter(c => c && !PROXY_COOKIE_PREFIXES.some(p => c.startsWith(p)))
         .join('; ');
       // 如果过滤后 Cookie 为空，则直接跳过，避免发送空的 Cookie 请求头
       if (!newValue) return;
@@ -1545,28 +1591,34 @@ async function handleRequest(request) {
 
   let clientRequestBodyWithChange
   if (request.body) {
-    // 先判断它是否是文本类型的 body，如果是文本的 body 再 text，否则（Binary）就不处理
+    // 🔧 D1: 大 body（文件上传等）直接透传，避免 tee + text 把整个 body 缓冲进内存
+    const contentLength = Number(request.headers.get("content-length") || 0);
+    if (contentLength > MAX_BODY_BUFFER_BYTES) {
+      clientRequestBodyWithChange = request.body;
+    } else {
+      // 先判断它是否是文本类型的 body，如果是文本的 body 再 text，否则（Binary）就不处理
 
-    // 克隆请求，因为 body 只能读取一次
-    const [body1, body2] = request.body.tee();
-    try {
-      // 尝试作为文本读取
-      const bodyText = await new Response(body1).text();
+      // 克隆请求，因为 body 只能读取一次
+      const [body1, body2] = request.body.tee();
+      try {
+        // 尝试作为文本读取
+        const bodyText = await new Response(body1).text();
 
-      // 检查是否包含需要替换的内容
-      if (bodyText.includes(thisProxyServerUrlHttps) ||
-        bodyText.includes(thisProxyServerUrl_hostOnly)) {
-        // 包含需要替换的内容，进行替换
-        clientRequestBodyWithChange = bodyText
-          .replaceAll(thisProxyServerUrlHttps, actualUrlStr)
-          .replaceAll(thisProxyServerUrl_hostOnly, actualUrl.host);
-      } else {
-        // 不包含需要替换的内容，使用原始 body
+        // 检查是否包含需要替换的内容
+        if (bodyText.includes(thisProxyServerUrlHttps) ||
+          bodyText.includes(thisProxyServerUrl_hostOnly)) {
+          // 包含需要替换的内容，进行替换
+          clientRequestBodyWithChange = bodyText
+            .replaceAll(thisProxyServerUrlHttps, actualUrlStr)
+            .replaceAll(thisProxyServerUrl_hostOnly, actualUrl.host);
+        } else {
+          // 不包含需要替换的内容，使用原始 body
+          clientRequestBodyWithChange = body2;
+        }
+      } catch (e) {
+        // 读取失败，可能是二进制数据
         clientRequestBodyWithChange = body2;
       }
-    } catch (e) {
-      // 读取失败，可能是二进制数据
-      clientRequestBodyWithChange = body2;
     }
 
   }
@@ -1630,16 +1682,21 @@ async function handleRequest(request) {
   // =======================================================================================
   // *-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-* 如果有 Body 就处理 *-*-*-*-*-*-*-*-*-*-*-*-*-*-*
   // =======================================================================================
-  if (response.body) {
+  // 🔧 A2: SSE 流式响应直通，避免 await arrayBuffer() 挂死
+  if (response.body && contentType && contentType.toLowerCase().includes("text/event-stream")) {
+    modifiedResponse = new Response(response.body, response);
+  } else if (response.body) {
 
     // =======================================================================================
     // *-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-* 如果 Body 是 Text *-*-*-*-*-*-*-*-*-*-*-*-*-*-*
     // =======================================================================================
 
     // TODO: BUG：如果是加载了一个gb2312的界面，然后里面有application/javascript，然后js也是gb2312，但是它header里面没有，就会乱码
-    let isText = false;
-    let isTextDetectingKeyword = ["text/", "application/json", "application/javascript"]
-    isTextDetectingKeyword.forEach(x => {if(contentType && contentType.includes(x)) isText = true;})
+    // 🔧 D2: 短路 isText 检测，contentType 只 toLowerCase 一次
+    const ctLower = contentType ? contentType.toLowerCase() : "";
+    const isText = ctLower.includes("text/") ||
+                   ctLower.includes("application/json") ||
+                   ctLower.includes("application/javascript");
     if (isText) { // contentType && 在上面已经有了
       
       const rawBytes = await response.arrayBuffer(); 
@@ -1651,7 +1708,7 @@ async function handleRequest(request) {
           if (m){
             console.log(m);
             encoding = m[1];
-          }else if (contentType.includes("text/html")) {
+          }else if (ctLower.includes("text/html")) {
             // 先读取text，找content="*;\s*charset=gb2312" 
             // 用 latin1 预读前面一小段，因为 meta 标签是 ASCII，任何编码下都能正确读取
             let preview = new TextDecoder('utf-8').decode(rawBytes.slice(0, 1024 * 2));
@@ -1677,19 +1734,22 @@ async function handleRequest(request) {
       // 同时有些网站不会在header放content type，会放body里面，只能先临时解码一下，然后再正式解码
 
 
-      isHTML = (contentType && contentType.includes("text/html") && bd.includes("<html"));
+      isHTML = (ctLower.includes("text/html") && bd.includes("<html"));
 
 
 
       // =======================================================================================
       // *-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-* 如果是 HTML 或者 JS ，替换掉转跳的 Class *-*-*-*-*
       // =======================================================================================
-      if (contentType && (contentType.includes("html") || contentType.includes("javascript"))) {
-        bd = bd.replaceAll("window.location", "window." + replaceUrlObj);
-        bd = bd.replaceAll("document.location", "document." + replaceUrlObj);
-        bd = bd.replaceAll("location.href", replaceUrlObj + ".href");
-        bd = bd.replaceAll("location.replace(", replaceUrlObj + ".replace(");
-        bd = bd.replaceAll("location.assign(", replaceUrlObj + ".assign(");
+      // 🔧 B2: indexOf 短路，避免 5 次 replaceAll 对无匹配字符串全扫
+      if (ctLower.includes("html") || ctLower.includes("javascript")) {
+        if (bd.indexOf("location") !== -1) {
+          bd = bd.replaceAll("window.location", "window." + replaceUrlObj);
+          bd = bd.replaceAll("document.location", "document." + replaceUrlObj);
+          bd = bd.replaceAll("location.href", replaceUrlObj + ".href");
+          bd = bd.replaceAll("location.replace(", replaceUrlObj + ".replace(");
+          bd = bd.replaceAll("location.assign(", replaceUrlObj + ".assign(");
+        }
       }
 
 
@@ -1754,10 +1814,9 @@ async function handleRequest(request) {
           // it HAVE to be encoded because html will parse the </scri... tag inside script
           
           
-          const originalBodyBase64Encoded = "${new TextEncoder().encode(bd)}";
-
-
-          const bytes = new Uint8Array(originalBodyBase64Encoded.split(',').map(Number));
+          // 🔧 A4: base64 编码替代原来的逗号数字串，体积约省 60%
+          const originalBodyBase64Encoded = "${b64encodeUtf8(bd)}";
+          const __decodedBody = b64decodeUtf8(originalBodyBase64Encoded);
 
 
 
@@ -1767,7 +1826,7 @@ async function handleRequest(request) {
             'color: blue; font-size: 15px;'
           );
           console.log(
-            '%c' + new TextDecoder().decode(bytes),
+            '%c' + __decodedBody,
             'color: green; font-size: 10px; padding:5px;'
           );
           console.log(
@@ -1776,7 +1835,7 @@ async function handleRequest(request) {
           );
 
 
-          ${htmlCovPathInjectFuncName}(new TextDecoder().decode(bytes));
+          ${htmlCovPathInjectFuncName}(__decodedBody);
         
         
 
@@ -1801,8 +1860,8 @@ async function handleRequest(request) {
       else {
         //ChatGPT 替换里面的链接
         // (?<!src="|href=")()
-        let regex = new RegExp(`(https?:\\/\\/[^\s'"]+)`, 'g');
-        bd = bd.replaceAll(regex, (match) => {
+        // 🔧 A3: 使用 hoist 的 URL_REGEX（replace + g flag 等价于 replaceAll）
+        bd = bd.replace(URL_REGEX, (match) => {
           if (match.startsWith("http://www.w3.org/") || match.startsWith("https://www.w3.org/")) return match; // w3范式
           if (match.startsWith("http")) {
             return thisProxyServerUrlHttps + match;
@@ -1892,11 +1951,10 @@ async function handleRequest(request) {
   比 CORS 更严格，因为它甚至可以限制【无需凭证的】请求
   可以防止资源被跨源加载，即使是简单的 GET 请求
   */
-  var listHeaderDel = ["Content-Security-Policy", "Permissions-Policy", "Cross-Origin-Embedder-Policy", "Cross-Origin-Resource-Policy"];
-  listHeaderDel.forEach(element => {
-    modifiedResponse.headers.delete(element);
-    modifiedResponse.headers.delete(element + "-Report-Only");
-  });
+  // 🔧 D4: 使用 hoist 的 HEADERS_TO_DELETE，省掉运行时 element + "-Report-Only" 拼接
+  for (const h of HEADERS_TO_DELETE) {
+    modifiedResponse.headers.delete(h);
+  }
 
 
   //************************************************************************************************
@@ -1905,7 +1963,7 @@ async function handleRequest(request) {
   //************************************************************************************************
   // modifiedResponse.headers.forEach((value, key) => {
   //   var newValue = value.replaceAll(`${actualUrl.protocol}//${actualUrl.hostname}/`, thisProxyServerUrlHttps); // 这是最后带 / 的
-  //   var newValue = value.replaceAll(`${actualUrl.protocol}//${actualUrl.hostname}`, thisProxyServerUrlHttps.substring(0, thisProxyServerUrlHttps.length - 1)); // 这是最后不带 / 的
+  //   var newValue = newValue.replaceAll(`${actualUrl.protocol}//${actualUrl.hostname}`, thisProxyServerUrlHttps.substring(0, thisProxyServerUrlHttps.length - 1)); // 这是最后不带 / 的
   //   modifiedResponse.headers.set(key, newValue); //.replaceAll(thisProxyServerUrl_hostOnly, actualUrl.host)
   // });
 
