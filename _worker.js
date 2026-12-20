@@ -1147,37 +1147,252 @@ const mainPage = `
 `;
 const pwdPage = `
 <!DOCTYPE html>
-<html>
-    
-    <head>
-        <script>
-            function setPassword() {
-                try {
-                    var cookieDomain = window.location.hostname;
-                    var password = document.getElementById('password').value;
-                    var currentOrigin = window.location.origin;
-                    var oneWeekLater = new Date();
-                    oneWeekLater.setTime(oneWeekLater.getTime() + (7 * 24 * 60 * 60 * 1000)); // 一周的毫秒数
-                    document.cookie = "${passwordCookieName}" + "=" + password + "; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=" + cookieDomain;
-                    document.cookie = "${passwordCookieName}" + "=" + password + "; expires=" + oneWeekLater.toUTCString() + "; path=/; domain=" + cookieDomain;
-                } catch(e) {
-                    alert(e.message);
-                }
-                //window.location.href = currentOrigin + "?" + oneWeekLater.toUTCString();
-                location.reload();
-            }
-        </script>
-    </head>
-    
-    <body>
-        <div>
-            <input id="password" type="password" placeholder="Password">
-            <button onclick="setPassword()">
-                Submit
-            </button>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Console · 访问认证</title>
+<style>
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    html,body{height:100%}
+    body{
+        font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+        background:radial-gradient(1200px 800px at 20% -10%,#123a6b 0%,#0a1a33 45%,#060d1a 100%);
+        color:#e6f0ff;
+        display:flex;
+        align-items:center;
+        justify-content:center;
+        min-height:100vh;
+        padding:24px;
+        overflow:hidden;
+        position:relative;
+    }
+    body::before{
+        content:"";
+        position:fixed;inset:0;
+        background-image:
+            linear-gradient(rgba(64,158,255,.06) 1px,transparent 1px),
+            linear-gradient(90deg,rgba(64,158,255,.06) 1px,transparent 1px);
+        background-size:44px 44px;
+        pointer-events:none;
+        mask-image:radial-gradient(circle at center,#000 30%,transparent 75%);
+        -webkit-mask-image:radial-gradient(circle at center,#000 30%,transparent 75%);
+    }
+    body::after{
+        content:"";
+        position:fixed;inset:0;
+        background:radial-gradient(circle at 80% 100%,rgba(0,140,255,.14),transparent 55%);
+        pointer-events:none;
+    }
+    .card{
+        position:relative;
+        width:100%;
+        max-width:420px;
+        background:linear-gradient(180deg,rgba(20,36,62,.88),rgba(10,22,42,.92));
+        border:1px solid rgba(64,158,255,.28);
+        border-radius:16px;
+        padding:38px 34px 30px;
+        box-shadow:
+            0 0 0 1px rgba(64,158,255,.06),
+            0 30px 80px rgba(0,0,0,.55),
+            inset 0 1px 0 rgba(255,255,255,.04);
+        backdrop-filter:blur(8px);
+        -webkit-backdrop-filter:blur(8px);
+    }
+    .brand{
+        display:flex;
+        align-items:center;
+        gap:12px;
+        margin-bottom:26px;
+    }
+    .brand-dot{
+        width:10px;height:10px;border-radius:50%;
+        background:#3ea6ff;
+        box-shadow:0 0 12px #3ea6ff,0 0 24px rgba(62,166,255,.6);
+        animation:pulse 2.2s ease-in-out infinite;
+    }
+    @keyframes pulse{
+        0%,100%{opacity:.6;transform:scale(.9)}
+        50%{opacity:1;transform:scale(1.05)}
+    }
+    .brand-name{
+        font-size:15px;
+        letter-spacing:.18em;
+        text-transform:uppercase;
+        color:#8fb8e8;
+        font-weight:600;
+    }
+    .brand-tag{
+        margin-left:auto;
+        font-size:10px;
+        color:#4a6a92;
+        letter-spacing:.12em;
+        text-transform:uppercase;
+        padding:3px 8px;
+        border:1px solid rgba(64,158,255,.18);
+        border-radius:4px;
+        font-family:ui-monospace,Menlo,Consolas,monospace;
+    }
+    h1{
+        font-size:22px;
+        font-weight:600;
+        color:#e9f2ff;
+        margin-bottom:6px;
+        letter-spacing:.02em;
+    }
+    .sub{
+        font-size:12.5px;
+        color:#7c95b3;
+        margin-bottom:26px;
+        line-height:1.5;
+    }
+    .field{
+        position:relative;
+        margin-bottom:16px;
+    }
+    .field label{
+        display:block;
+        font-size:11px;
+        letter-spacing:.14em;
+        text-transform:uppercase;
+        color:#7c95b3;
+        margin-bottom:7px;
+        font-weight:500;
+    }
+    .field input{
+        width:100%;
+        height:46px;
+        padding:0 14px;
+        background:rgba(8,18,34,.75);
+        border:1px solid rgba(64,158,255,.22);
+        border-radius:9px;
+        color:#e9f2ff;
+        font-size:14.5px;
+        font-family:inherit;
+        letter-spacing:.04em;
+        transition:border-color .18s,box-shadow .18s,background .18s;
+        outline:none;
+    }
+    .field input::placeholder{color:#4a6a92}
+    .field input:focus{
+        border-color:#3ea6ff;
+        background:rgba(8,18,34,.95);
+        box-shadow:0 0 0 3px rgba(62,166,255,.14),0 0 24px rgba(62,166,255,.15);
+    }
+    .btn{
+        width:100%;
+        height:46px;
+        margin-top:8px;
+        background:linear-gradient(180deg,#2f8cff,#1d6de0);
+        border:none;
+        border-radius:9px;
+        color:#fff;
+        font-size:14px;
+        font-weight:600;
+        letter-spacing:.06em;
+        cursor:pointer;
+        font-family:inherit;
+        transition:transform .1s,box-shadow .2s,filter .2s;
+        box-shadow:0 8px 22px rgba(29,109,224,.35),inset 0 1px 0 rgba(255,255,255,.18);
+    }
+    .btn:hover{filter:brightness(1.08)}
+    .btn:active{transform:translateY(1px)}
+    .btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
+    .meta{
+        display:flex;
+        justify-content:space-between;
+        margin-top:22px;
+        font-size:10.5px;
+        color:#4a6a92;
+        letter-spacing:.1em;
+        text-transform:uppercase;
+        font-family:ui-monospace,Menlo,Consolas,monospace;
+    }
+    .meta span{display:flex;align-items:center;gap:6px}
+    .meta .ok{
+        width:6px;height:6px;border-radius:50%;
+        background:#22c55e;
+        box-shadow:0 0 8px #22c55e;
+    }
+    .err{
+        color:#ff6b6b;
+        font-size:12px;
+        margin-top:10px;
+        min-height:16px;
+        letter-spacing:.02em;
+        text-align:center;
+    }
+    @media (max-width:480px){
+        .card{padding:30px 24px 26px}
+        h1{font-size:19px}
+        .brand-tag{display:none}
+    }
+</style>
+</head>
+<body>
+    <main class="card" role="dialog" aria-labelledby="t">
+        <div class="brand">
+            <span class="brand-dot"></span>
+            <span class="brand-name">Console</span>
+            <span class="brand-tag">v2.4 · node/07</span>
         </div>
-    </body>
+        <h1 id="t">访问认证</h1>
+        <p class="sub">请输入访问凭据以继续。</p>
 
+        <form id="f" novalidate onsubmit="return false;">
+            <div class="field">
+                <label for="k">Passphrase</label>
+                <input id="k" type="password" autocomplete="off" spellcheck="false" placeholder="Enter passphrase">
+            </div>
+            <button class="btn" id="b" type="submit">Unlock</button>
+            <div class="err" id="e" role="alert"></div>
+        </form>
+
+        <div class="meta">
+            <span><span class="ok"></span>online</span>
+            <span>enc · tls 1.3</span>
+        </div>
+    </main>
+
+    <script>
+    (function(){
+        var D = document;
+        var W = window;
+        var ck = atob("X19QUk9YWV9QV0RfXw==");
+        var inp = D.getElementById("k");
+        var btn = D.getElementById("b");
+        var err = D.getElementById("e");
+        var form = D.getElementById("f");
+
+        function submit(){
+            var val = inp.value;
+            if (!val || !val.length){
+                err.textContent = "请输入访问凭据";
+                return;
+            }
+            err.textContent = "";
+            try{
+                var dom = W.location.hostname;
+                var exp = new Date();
+                exp.setTime(exp.getTime() + 7 * 24 * 3600 * 1000);
+                D.cookie = ck + "=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=" + dom;
+                D.cookie = ck + "=" + val + "; expires=" + exp.toUTCString() + "; path=/; domain=" + dom;
+            }catch(ex){
+                err.textContent = ex.message;
+                return;
+            }
+            W.location.reload();
+        }
+
+        btn.addEventListener("click", submit);
+        form.addEventListener("submit", function(ev){ ev.preventDefault(); submit(); });
+        inp.addEventListener("keydown", function(ev){
+            if (ev.key === "Enter"){ ev.preventDefault(); submit(); }
+        });
+        inp.focus();
+    })();
+    </script>
+</body>
 </html>
 `;
 const redirectError = `
