@@ -703,7 +703,7 @@ function convertAttr(element, name, converter) {
 //   输出："data:image/png;base64,AAAA 1x, https://proxy.com/https://example.com/dir/img/w_100,h_100/b.png 2x"
 //   （data: 地址由 changeURL 原样返回；第二个地址里的逗号属于 URL 本身，不会被拆开）
 
-// Function by: Claude, haven't review yet
+// Function by: Claude, haven't reviewed yet
 function convertSrcset(srcset) {
     // 判断一个字符是不是空白（空格、换行、制表符等）。
     // 一般会写成正则的空白匹配符，但那需要反斜杠，在模板字符串里会被吃掉，
@@ -1372,11 +1372,19 @@ const pwdPage = `
             }
             err.textContent = "";
             try{
-                var dom = W.location.hostname;
                 var exp = new Date();
                 exp.setTime(exp.getTime() + 7 * 24 * 3600 * 1000);
-                D.cookie = ck + "=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=" + dom;
-                D.cookie = ck + "=" + val + "; expires=" + exp.toUTCString() + "; path=/; domain=" + dom;
+                // 关键修复：不设置 domain，让浏览器自动使用当前域。
+                // 设 domain=localhost 或 domain=IP 会被浏览器静默拒绝，导致 cookie 写不进去。
+                // 加上 SameSite=Lax 和 HTTPS 时的 Secure，更符合现代浏览器要求。
+                var parts = [
+                    ck + "=" + encodeURIComponent(val),
+                    "expires=" + exp.toUTCString(),
+                    "path=/",
+                    "SameSite=Lax"
+                ];
+                if (W.location.protocol === "https:") parts.push("Secure");
+                D.cookie = parts.join("; ");
             }catch(ex){
                 err.textContent = ex.message;
                 return;
@@ -1422,21 +1430,12 @@ async function handleRequest(request) {
   var siteCookie = request.headers.get('Cookie') || "";
 
 
-  if (password != "") {
-    if (siteCookie != null && siteCookie != "") {
-      var pwd = getCook(passwordCookieName, siteCookie);
-      console.log(pwd);
-      if (pwd != null && pwd != "") {
-        if (pwd != password) {
-          return handleWrongPwd();
-        }
-      } else {
-        return handleWrongPwd();
-      }
-    } else {
+  if (password) {
+    // 简化判断：读 cookie，只要跟 password 不一致就重新要求认证
+    var pwd = getCook(passwordCookieName, siteCookie);
+    if (pwd !== password) {
       return handleWrongPwd();
     }
-
   }
 
 
@@ -1637,7 +1636,7 @@ async function handleRequest(request) {
     // *-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-* 如果 Body 是 Text *-*-*-*-*-*-*-*-*-*-*-*-*-*-*
     // =======================================================================================
 
-    // TODO: BUG：如果是加载了一个gb2515的界面，然后里面有application/javascript，然后js也是gb2515，但是它header里面没有，就会乱码
+    // TODO: BUG：如果是加载了一个gb2312的界面，然后里面有application/javascript，然后js也是gb2312，但是它header里面没有，就会乱码
     let isText = false;
     let isTextDetectingKeyword = ["text/", "application/json", "application/javascript"]
     isTextDetectingKeyword.forEach(x => {if(contentType && contentType.includes(x)) isText = true;})
@@ -1827,7 +1826,7 @@ async function handleRequest(request) {
     }
 
     // =======================================================================================
-    // *-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-* 如果 Body 不是 Text （i.g. Binary） *-*-*-*-*-*-*
+    // *-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-* 如果 Body 不是 Text （e.g. Binary） *-*-*-*-*-*-*
     // =======================================================================================
     else {
       modifiedResponse = new Response(response.body, response);
@@ -1901,12 +1900,12 @@ async function handleRequest(request) {
 
 
   //************************************************************************************************
-  // ******************************************This need to be thouoght more carefully**************
+  // ******************************************This need to be thought more carefully**************
   //************************************ Now it will make google map not work if it's activated ****
   //************************************************************************************************
   // modifiedResponse.headers.forEach((value, key) => {
   //   var newValue = value.replaceAll(`${actualUrl.protocol}//${actualUrl.hostname}/`, thisProxyServerUrlHttps); // 这是最后带 / 的
-  //   var newValue = newValue.replaceAll(`${actualUrl.protocol}//${actualUrl.hostname}`, thisProxyServerUrlHttps.substring(0, thisProxyServerUrlHttps.length - 1)); // 这是最后不带 / 的
+  //   var newValue = value.replaceAll(`${actualUrl.protocol}//${actualUrl.hostname}`, thisProxyServerUrlHttps.substring(0, thisProxyServerUrlHttps.length - 1)); // 这是最后不带 / 的
   //   modifiedResponse.headers.set(key, newValue); //.replaceAll(thisProxyServerUrl_hostOnly, actualUrl.host)
   // });
 
@@ -1998,14 +1997,27 @@ function handleCookieHeader(modifiedResponse, isHTML, response, actualUrlStr, ac
 
 
 
-//https://stackoverflow.com/questions/5142337/read-a-javascript-cookie-by-name
+// 解析 cookie：split(";") 更健壮，不依赖正则；
+// 值用 decodeURIComponent 解码（与 pwdPage 里的 encodeURIComponent 对应）。
 function getCook(cookiename, cookies) {
-  // Get name followed by anything except a semicolon
-  var cookiestring = RegExp(cookiename + "=[^;]+").exec(cookies);
-  // Return everything after the equal sign, or an empty string if the cookie name not found
-
-  // 这个正则表达式中的 ^ 表示字符串开头，一个字符串只有一个开头，所以这个正则最多只能匹配一次。因此 replace() 和 replaceAll() 的效果完全相同。
-  return decodeURIComponent(!!cookiestring ? cookiestring.toString().replace(/^[^=]+./, "") : "");
+  if (!cookies || !cookiename) return "";
+  var parts = cookies.split(";");
+  for (var i = 0; i < parts.length; i++) {
+    var part = parts[i].trim();
+    if (!part) continue;
+    var eq = part.indexOf("=");
+    if (eq === -1) continue;
+    var k = part.substring(0, eq).trim();
+    if (k === cookiename) {
+      var v = part.substring(eq + 1);
+      try {
+        return decodeURIComponent(v);
+      } catch (e) {
+        return v;
+      }
+    }
+  }
+  return "";
 }
 
 const matchList = [[/href=("|')([^"']*)("|')/g, `href="`], [/src=("|')([^"']*)("|')/g, `src="`]];
